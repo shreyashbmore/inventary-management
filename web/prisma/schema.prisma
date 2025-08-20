@@ -1,0 +1,301 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Looking for ways to speed up your queries, or scale easily with your serverless or edge functions?
+// Try Prisma Accelerate: https://pris.ly/cli/accelerate-init
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ------------------------------
+// Enums
+// ------------------------------
+
+enum Role {
+  ADMIN
+  EMPLOYEE
+  COLLECTOR
+}
+
+enum ReportStatus {
+  DRAFT
+  SUBMITTED
+  LOCKED
+}
+
+enum FieldGroup {
+  EMPLOYEE
+  XREPORT
+  COLLECTOR
+  MOBILE_SALES
+  METRICS
+}
+
+enum FieldType {
+  DECIMAL
+  INTEGER
+  STRING
+  DATE
+}
+
+enum OffPosItemType {
+  PHONE
+  ACCESSORY
+}
+
+// ------------------------------
+// NextAuth.js core models
+// ------------------------------
+
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String    @unique
+  emailVerified DateTime?
+  image         String?
+  // Credentials login support
+  passwordHash  String?
+  // Global role for users like Admin/Owner. Store-specific roles live in StoreMembership.
+  role          Role?     @default(EMPLOYEE)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  accounts           Account[]
+  sessions           Session[]
+  memberships        StoreMembership[]
+  createdReports     DailyReport[]       @relation("ReportCreatedBy")
+  updatedReports     DailyReport[]       @relation("ReportUpdatedBy")
+  collectedReports   DailyReport[]       @relation("ReportCollectedBy")
+  createdPhoneSales  UnlockedPhoneSale[] @relation("PhoneSaleCreatedBy")
+  updatedPhoneSales  UnlockedPhoneSale[] @relation("PhoneSaleUpdatedBy")
+  auditLogs          AuditLog[]
+  // Off-POS sales back-relations
+  createdOffPosSales OffPosSale[]        @relation("OffPosSaleCreatedBy")
+  updatedOffPosSales OffPosSale[]        @relation("OffPosSaleUpdatedBy")
+}
+
+model Account {
+  id                 String  @id @default(cuid())
+  userId             String
+  type               String
+  provider           String
+  providerAccountId  String
+  refresh_token      String? @db.Text
+  access_token       String? @db.Text
+  expires_at         Int?
+  token_type         String?
+  scope              String?
+  id_token           String? @db.Text
+  session_state      String?
+  oauth_token_secret String?
+  oauth_token        String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+// ------------------------------
+// Core domain models
+// ------------------------------
+
+model Store {
+  id        String   @id @default(cuid())
+  name      String
+  code      String   @unique
+  timezone  String   @default("America/New_York")
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  memberships StoreMembership[]
+  reports     DailyReport[]
+  phoneSales  UnlockedPhoneSale[]
+  OffPosSale  OffPosSale[]
+}
+
+model StoreMembership {
+  id        String   @id @default(cuid())
+  userId    String
+  storeId   String
+  role      Role
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, storeId])
+}
+
+model DailyReport {
+  id      String       @id @default(cuid())
+  storeId String
+  date    DateTime
+  status  ReportStatus @default(DRAFT)
+
+  // Employee who created/last updated the report
+  createdById String
+  updatedById String
+
+  // Core employee-entered amounts
+  cash     Decimal @default(0) @db.Decimal(14, 2)
+  card     Decimal @default(0) @db.Decimal(14, 2)
+  finance  Decimal @default(0) @db.Decimal(14, 2)
+  expenses Decimal @default(0) @db.Decimal(14, 2)
+  total    Decimal @default(0) @db.Decimal(14, 2) // Cash + Card + Finance (computed in app)
+
+  // X Report section
+  xReportTotal      Decimal @default(0) @db.Decimal(14, 2)
+  phones            Decimal @default(0) @db.Decimal(14, 2)
+  acc               Decimal @default(0) @db.Decimal(14, 2)
+  rtpay             Decimal @default(0) @db.Decimal(14, 2)
+  taxes             Decimal @default(0) @db.Decimal(14, 2)
+  xReportGrandTotal Decimal @default(0) @db.Decimal(14, 2) // "Total (again)" in requirements
+  extraAcc          Decimal @default(0) @db.Decimal(14, 2)
+
+  // Sales metrics
+  newActs          Int @default(0)
+  upg              Int @default(0)
+  react            Int @default(0)
+  bts              Int @default(0)
+  hsi              Int @default(0)
+  totalMobileSales Int @default(0)
+  mim              Int @default(0)
+  lines            Int @default(0)
+
+  // Collector-entered section
+  collectorId      String?
+  collectedCash    Decimal?  @db.Decimal(14, 2)
+  collectedCard    Decimal?  @db.Decimal(14, 2)
+  collectedFinance Decimal?  @db.Decimal(14, 2)
+  pickupDate       DateTime?
+  diff             Decimal?  @db.Decimal(14, 2)
+  commentsForDiff  String?
+  collectedAt      DateTime?
+
+  // Editing rules
+  editableUntil DateTime?
+
+  // Optional arbitrary JSON to store dynamic/experimental fields
+  extra Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  store     Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  createdBy User  @relation("ReportCreatedBy", fields: [createdById], references: [id])
+  updatedBy User  @relation("ReportUpdatedBy", fields: [updatedById], references: [id])
+  collector User? @relation("ReportCollectedBy", fields: [collectorId], references: [id])
+
+  // Linked unlocked phone sales for this report/date
+  unlockedPhoneSales UnlockedPhoneSale[]
+  OffPosSale         OffPosSale[]
+
+  @@unique([storeId, date])
+  @@index([storeId, date])
+}
+
+model UnlockedPhoneSale {
+  id        String   @id @default(cuid())
+  storeId   String
+  // Optional linkage to a daily report/date for context
+  reportId  String?
+  date      DateTime
+  model     String
+  imei      String   @unique
+  cost      Decimal  @db.Decimal(14, 2)
+  soldPrice Decimal  @db.Decimal(14, 2)
+
+  createdById String
+  updatedById String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  store     Store        @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  report    DailyReport? @relation(fields: [reportId], references: [id])
+  createdBy User         @relation("PhoneSaleCreatedBy", fields: [createdById], references: [id])
+  updatedBy User         @relation("PhoneSaleUpdatedBy", fields: [updatedById], references: [id])
+
+  @@index([storeId, date])
+  @@index([reportId])
+}
+
+model OffPosSale {
+  id       String         @id @default(cuid())
+  storeId  String
+  reportId String?
+  date     DateTime
+  itemType OffPosItemType
+  name     String
+  imei     String?
+  quantity Int            @default(1)
+  price    Decimal        @db.Decimal(14, 2)
+  cost     Decimal?       @db.Decimal(14, 2)
+
+  createdById String
+  updatedById String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  store     Store        @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  report    DailyReport? @relation(fields: [reportId], references: [id])
+  createdBy User         @relation("OffPosSaleCreatedBy", fields: [createdById], references: [id])
+  updatedBy User         @relation("OffPosSaleUpdatedBy", fields: [updatedById], references: [id])
+
+  @@index([storeId, date])
+  @@index([reportId])
+}
+
+model FieldDefinition {
+  id          String     @id @default(cuid())
+  key         String     @unique
+  label       String
+  group       FieldGroup
+  type        FieldType
+  required    Boolean    @default(false)
+  isActive    Boolean    @default(true)
+  orderIndex  Int        @default(0)
+  description String?
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String
+  action    String
+  entity    String
+  entityId  String
+  before    Json?
+  after     Json?
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([entity, entityId])
+}
